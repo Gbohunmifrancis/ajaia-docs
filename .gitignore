@@ -10,3 +10,4 @@ data/db.json
 .dev.vars
 node_modules/.tmp/
 test-results/
+submission/
