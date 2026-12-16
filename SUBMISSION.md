@@ -3,6 +3,7 @@
 **Candidate:** Gbohunmi Francis
 **Live product:** https://ajaia-docs.francisgbohunmi.workers.dev
 **Walkthrough video:** see `VIDEO_URL.txt`
+**Source repository:** https://github.com/Gbohunmifrancis/ajaia-docs (same code as this folder)
 
 ## Test accounts
 
@@ -20,6 +21,10 @@ demo accounts by email.
 
 ## What's included
 
+This folder is the complete project source, exactly as it is in the
+repository. Dependencies (`node_modules/`) and build output aren't included:
+`npm install` restores them.
+
 | File or folder | Contents |
 | --- | --- |
 | `README.md` | Overview, three-minute review path, local setup, tests, deploy steps |
@@ -34,7 +39,7 @@ demo accounts by email.
 | `src/` | React + TipTap frontend source |
 | `tests/` | 25 automated API tests against a real local D1 database |
 | `e2e/smoke.cjs` | 20-step, two-user browser test of the full flow |
-| `package.json`, `package-lock.json`, `wrangler.jsonc`, `vite.config.ts`, `tsconfig*.json`, `vitest.config.ts`, `index.html`, `public/` | Build, runtime and tooling configuration |
+| `package.json`, `package-lock.json`, `wrangler.jsonc`, `vite.config.ts`, `tsconfig*.json`, `vitest.config.ts`, `index.html`, `public/`, `.gitignore` | Build, runtime and tooling configuration |
 
 ## Run locally
 
