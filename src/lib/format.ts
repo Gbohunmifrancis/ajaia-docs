@@ -21,7 +21,7 @@ export const roleLabel = (a: string) => (a === 'owner' ? 'Owner' : a === 'editor
 /** Seeded review accounts. Shown on the sign-in screen and in the account switcher. */
 export const DEMO_PASSWORD = 'ajaia-demo';
 export const DEMO_ACCOUNTS = [
-  { name: 'Adaeze Okafor', email: 'adaeze@ajaia.test', color: '#0f766e', note: 'Owns most sample docs' },
-  { name: 'Tunde Bello', email: 'tunde@ajaia.test', color: '#b45309', note: 'Editor on “Welcome”' },
-  { name: 'Halima Sani', email: 'halima@ajaia.test', color: '#7c3aed', note: 'Viewer on “Welcome”' },
+  { name: 'Alice Morgan', email: 'alice@ajaia.test', color: '#0f766e', note: 'Owns most sample docs' },
+  { name: 'Ben Carter', email: 'ben@ajaia.test', color: '#b45309', note: 'Editor on “Welcome”' },
+  { name: 'Chloe Wright', email: 'chloe@ajaia.test', color: '#7c3aed', note: 'Viewer on “Welcome”' },
 ];

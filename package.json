@@ -10,7 +10,8 @@
     "preview": "npm run build && vite preview",
     "test": "vitest run",
     "typecheck": "tsc -b",
-    "deploy": "npm run build && wrangler d1 migrations apply DB --remote && wrangler deploy"
+    "deploy": "npm run build && wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "e2e": "node e2e/smoke.cjs"
   },
   "dependencies": {
     "@fontsource-variable/instrument-sans": "^5.3.1",
@@ -38,5 +39,8 @@
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "wrangler": "^4.173.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

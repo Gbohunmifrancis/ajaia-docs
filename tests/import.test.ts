@@ -4,7 +4,7 @@ import { setup } from './harness';
 
 let t: Awaited<ReturnType<typeof setup>>;
 let cookie: string;
-beforeAll(async () => { t = await setup(); cookie = await t.login('adaeze@ajaia.test'); });
+beforeAll(async () => { t = await setup(); cookie = await t.login('alice@ajaia.test'); });
 afterAll(() => t.dispose());
 
 const form = (name: string, data: string | Uint8Array, type = 'application/octet-stream') => {
