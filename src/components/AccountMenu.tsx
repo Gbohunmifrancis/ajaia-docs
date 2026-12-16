@@ -44,7 +44,7 @@ export function AccountMenu() {
         <div className="menu account-menu" role="menu">
           <div className="account-id">
             <Avatar name={user.name} color={user.color} size={40} />
-            <div><strong>{user.name}</strong><span>{user.email}</span></div>
+            <div><strong>{user.name}</strong><span className="account-id-email">{user.email}</span></div>
           </div>
           <p className="menu-label">Switch demo account</p>
           {others.map((a) => (

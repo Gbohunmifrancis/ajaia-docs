@@ -107,8 +107,9 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 .menu-item.danger, .menu-item.danger svg { color: var(--danger); }
 .account { position: relative; }
 .account-id { display: flex; gap: 12px; align-items: center; padding: 10px; }
-.account-id strong, .account-id span { display: block; }
-.account-id span { color: var(--muted); font-size: 13px; }
+.account-id > div { min-width: 0; }
+.account-id strong, .account-id-email { display: block; }
+.account-id-email { color: var(--muted); font-size: 13px; }
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 50; background: rgb(20 32 29 / 0.45);
