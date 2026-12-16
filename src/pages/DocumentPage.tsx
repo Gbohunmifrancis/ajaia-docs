@@ -83,6 +83,16 @@ export function DocumentPage({ id }: { id: string }) {
     timer.current = window.setTimeout(() => flushRef.current(), SAVE_DELAY_MS);
   }
 
+  // TipTap can swap its editor instance (it destroys one that mounts late and makes a new one),
+  // so async work reads the live editor from a ref and skips one that has been destroyed.
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
+  const liveEditor = () => {
+    const ed = editorRef.current;
+    return ed && !ed.isDestroyed ? ed : null;
+  };
+  const loadSeq = useRef(0);
+
   /** Apply a server copy of the document to the page (initial load, refresh, "load latest"). */
   const applyDoc = useCallback((d: DocFull, keepSelection = false) => {
     setDoc(d);
@@ -92,30 +102,38 @@ export function DocumentPage({ id }: { id: string }) {
     setTitle(d.title);
     dirty.current = { title: false, content: false };
     document.title = `${d.title} - Ajaia Docs`;
-    if (editor) {
-      const { from, to } = editor.state.selection;
-      editor.commands.setContent(d.content, { emitUpdate: false });
-      editor.setEditable(d.access !== 'viewer', false); // false: don't emit an update (it would look like an edit)
-      if (keepSelection) {
-        const max = editor.state.doc.content.size;
-        editor.commands.setTextSelection({ from: Math.min(from, max), to: Math.min(to, max) });
-      }
+    const ed = liveEditor();
+    if (!ed) return; // the replacement editor loads the document again when it arrives
+    const { from, to } = ed.state.selection;
+    ed.commands.setContent(d.content, { emitUpdate: false });
+    ed.setEditable(d.access !== 'viewer', false); // false: don't emit an update (it would look like an edit)
+    if (keepSelection) {
+      const max = ed.state.doc.content.size;
+      ed.commands.setTextSelection({ from: Math.min(from, max), to: Math.min(to, max) });
     }
-  }, [editor]);
+  }, []);
 
   const load = useCallback(async (keepSelection = false) => {
+    const seq = ++loadSeq.current;
+    let d: DocFull;
     try {
-      const r = await api<{ document: DocFull }>(`/api/docs/${id}`);
-      applyDoc(r.document, keepSelection);
-      setLoadError(null);
-      return r.document;
+      d = (await api<{ document: DocFull }>(`/api/docs/${id}`)).document;
     } catch (e) {
-      setLoadError(e instanceof ApiError ? e : new ApiError(0, errorMessage(e)));
+      if (seq === loadSeq.current) setLoadError(e instanceof ApiError ? e : new ApiError(0, errorMessage(e)));
       return null;
     }
+    if (seq !== loadSeq.current) return d; // a newer load is on its way; let it win
+    setLoadError(null);
+    try {
+      applyDoc(d, keepSelection);
+    } catch (e) {
+      // The document did load: an editor-side failure is not "couldn't be opened".
+      console.error(e);
+    }
+    return d;
   }, [id, applyDoc]);
 
-  useEffect(() => { window.scrollTo(0, 0); if (editor) load(); }, [editor, load]);
+  useEffect(() => { window.scrollTo(0, 0); if (editor && !editor.isDestroyed) load(); }, [editor, load]);
 
   const loadComments = useCallback(async () => {
     try {
@@ -283,7 +301,7 @@ export function DocumentPage({ id }: { id: string }) {
     setInserting(true);
     try {
       const r = await upload<{ html: string; warnings: string[] }>('/api/convert', file);
-      editor?.chain().focus().insertContent(r.html).run();
+      liveEditor()?.chain().focus().insertContent(r.html).run();
       toast(r.warnings[0] ?? `Inserted “${file.name}”`, r.warnings[0] ? 'info' : 'success');
     } catch (e) { toast(errorMessage(e), 'error'); }
     setInserting(false);

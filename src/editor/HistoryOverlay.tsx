@@ -50,11 +50,11 @@ export function HistoryOverlay({ doc, currentHtml, canRestore, onRestore, onClos
 
   useEffect(() => {
     setConfirm(false);
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (selected === CURRENT) { setPreview(null); editor.commands.setContent(currentHtml, { emitUpdate: false }); return; }
     let live = true;
     api<{ version: VersionFull }>(`/api/docs/${doc.id}/versions/${selected}`)
-      .then((r) => { if (live) { setPreview(r.version); editor.commands.setContent(r.version.content, { emitUpdate: false }); } })
+      .then((r) => { if (live && !editor.isDestroyed) { setPreview(r.version); editor.commands.setContent(r.version.content, { emitUpdate: false }); } })
       .catch((e) => live && setError(errorMessage(e)));
     return () => { live = false; };
   }, [selected, editor, doc.id, currentHtml]);
