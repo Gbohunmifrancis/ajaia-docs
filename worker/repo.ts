@@ -88,15 +88,136 @@ export class Repo {
     return id;
   }
 
-  /** Optimistic update: only applies if nobody saved since baseVersion. Returns false on conflict. */
+  /**
+   * Optimistic update: only applies if nobody saved since baseVersion. Returns false on conflict.
+   * When `snapshot` is set, the state being replaced is kept in version history in the same batch.
+   */
   async updateDoc(id: string, baseVersion: number, userId: string,
-                  patch: { title?: string; html?: string; text?: string }) {
-    const res = await this.db.prepare(
+                  patch: { title?: string; html?: string; text?: string }, snapshot?: DocumentRow) {
+    const update = this.db.prepare(
       `UPDATE documents SET title = coalesce(?1, title), content = coalesce(?2, content),
               plain_text = coalesce(?3, plain_text), version = version + 1, updated_at = ?4, updated_by = ?5
        WHERE id = ?6 AND version = ?7`)
-      .bind(patch.title ?? null, patch.html ?? null, patch.text ?? null, now(), userId, id, baseVersion).run();
-    return res.meta.changes === 1;
+      .bind(patch.title ?? null, patch.html ?? null, patch.text ?? null, now(), userId, id, baseVersion);
+    const results = await this.db.batch(snapshot ? [...this.snapshotStatements(snapshot), update] : [update]);
+    return results[results.length - 1].meta.changes === 1;
+  }
+
+  // ---------- version history ----------
+  static readonly MAX_VERSIONS = 100;
+
+  /** Keep `doc` (its current state) as a version; a no-op if that version is already kept. */
+  private snapshotStatements(doc: DocumentRow) {
+    return [
+      this.db.prepare(
+        `INSERT OR IGNORE INTO document_versions (id, document_id, version, title, content, plain_text, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(newId('v'), doc.id, doc.version, doc.title, doc.content, doc.plain_text, doc.updated_at, doc.updated_by),
+      this.db.prepare(
+        `DELETE FROM document_versions WHERE document_id = ?1 AND id NOT IN
+           (SELECT id FROM document_versions WHERE document_id = ?1 ORDER BY version DESC LIMIT ?2)`)
+        .bind(doc.id, Repo.MAX_VERSIONS),
+    ];
+  }
+
+  lastSnapshot(docId: string) {
+    return this.db.prepare(
+      'SELECT version, created_at FROM document_versions WHERE document_id = ? ORDER BY version DESC LIMIT 1')
+      .bind(docId).first<{ version: number; created_at: string }>();
+  }
+
+  listVersions(docId: string) {
+    return this.db.prepare(
+      `SELECT v.id, v.version, v.title, v.created_at, length(v.plain_text) AS chars,
+              u.id AS author_id, u.name AS author_name, u.color AS author_color
+       FROM document_versions v LEFT JOIN users u ON u.id = v.created_by
+       WHERE v.document_id = ? ORDER BY v.version DESC`)
+      .bind(docId).all().then((r) => r.results);
+  }
+
+  getVersion(docId: string, versionId: string) {
+    return this.db.prepare('SELECT * FROM document_versions WHERE document_id = ? AND id = ?')
+      .bind(docId, versionId)
+      .first<{ id: string; version: number; title: string; content: string; plain_text: string; created_at: string }>();
+  }
+
+  // ---------- presence ----------
+  /** Record a heartbeat and return who else has had the document open in the last `windowMs`. */
+  async heartbeat(docId: string, userId: string, windowMs: number) {
+    const t = now();
+    const since = new Date(Date.now() - windowMs).toISOString();
+    const [, others] = await this.db.batch([
+      this.db.prepare(
+        `INSERT INTO presence (document_id, user_id, last_seen) VALUES (?, ?, ?)
+         ON CONFLICT (document_id, user_id) DO UPDATE SET last_seen = excluded.last_seen`)
+        .bind(docId, userId, t),
+      this.db.prepare(
+        `SELECT u.id, u.name, u.color FROM presence p JOIN users u ON u.id = p.user_id
+         WHERE p.document_id = ? AND p.user_id != ? AND p.last_seen > ? ORDER BY p.last_seen DESC`)
+        .bind(docId, userId, since),
+    ]);
+    return others.results as { id: string; name: string; color: string }[];
+  }
+
+  leave(docId: string, userId: string) {
+    return this.db.prepare('DELETE FROM presence WHERE document_id = ? AND user_id = ?').bind(docId, userId).run();
+  }
+
+  // ---------- comments ----------
+  listComments(docId: string) {
+    return this.db.prepare(
+      `SELECT c.id, c.parent_id, c.body, c.quote, c.created_at, c.resolved_at,
+              a.id AS author_id, a.name AS author_name, a.color AS author_color, r.name AS resolved_by_name
+       FROM comments c JOIN users a ON a.id = c.author_id LEFT JOIN users r ON r.id = c.resolved_by
+       WHERE c.document_id = ? ORDER BY c.created_at`)
+      .bind(docId).all().then((r) => r.results);
+  }
+
+  /** Changes whenever a comment is added, resolved, reopened or deleted: lets pollers skip refetching. */
+  commentsStamp(docId: string) {
+    return this.db.prepare(
+      `SELECT count(*) || ':' || coalesce(max(created_at), '') || ':' || coalesce(max(resolved_at), '')
+              || ':' || sum(resolved_at IS NULL) AS stamp
+       FROM comments WHERE document_id = ?`)
+      .bind(docId).first<{ stamp: string }>().then((r) => r?.stamp ?? '0');
+  }
+
+  getComment(docId: string, id: string) {
+    return this.db.prepare('SELECT id, parent_id, author_id, resolved_at FROM comments WHERE document_id = ? AND id = ?')
+      .bind(docId, id).first<{ id: string; parent_id: string | null; author_id: string; resolved_at: string | null }>();
+  }
+
+  createComment(c: { id: string; docId: string; parentId: string | null; authorId: string; body: string; quote: string | null }) {
+    return this.db.prepare(
+      `INSERT INTO comments (id, document_id, parent_id, author_id, body, quote, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(c.id, c.docId, c.parentId, c.authorId, c.body, c.quote, now()).run();
+  }
+
+  setResolved(id: string, userId: string | null) {
+    return this.db.prepare('UPDATE comments SET resolved_at = ?, resolved_by = ? WHERE id = ?')
+      .bind(userId ? now() : null, userId, id).run();
+  }
+
+  deleteComment(id: string) {
+    return this.db.prepare('DELETE FROM comments WHERE id = ?').bind(id).run();
+  }
+
+  // ---------- sign-in rate limiting ----------
+  recentFailures(email: string, windowMs: number) {
+    return this.db.prepare('SELECT count(*) AS n FROM login_attempts WHERE email = ? AND attempted_at > ?')
+      .bind(email, new Date(Date.now() - windowMs).toISOString()).first<{ n: number }>().then((r) => r?.n ?? 0);
+  }
+
+  recordFailure(email: string) {
+    return this.db.batch([
+      this.db.prepare('INSERT INTO login_attempts (email, attempted_at) VALUES (?, ?)').bind(email, now()),
+      this.db.prepare('DELETE FROM login_attempts WHERE attempted_at < ?')
+        .bind(new Date(Date.now() - 24 * 3600_000).toISOString()),
+    ]);
+  }
+
+  clearFailures(email: string) {
+    return this.db.prepare('DELETE FROM login_attempts WHERE email = ?').bind(email).run();
   }
 
   deleteDoc(id: string) {
