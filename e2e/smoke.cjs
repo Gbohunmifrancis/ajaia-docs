@@ -80,6 +80,41 @@ const assert = (c, m) => { if (!c) { throw new Error('ASSERT: ' + m); } console.
   await t.click('text=Load their version'); await t.waitForTimeout(300);
   assert((await t.textContent('.tiptap h1')) === 'Big heading A', 'conflict resolved by loading the newer version');
 
+  // presence: each sees the other is here
+  await a.waitForFunction(() => document.querySelector('.here-now')?.textContent.includes('Ben Carter'), null, { timeout: 9000 });
+  assert(true, 'owner sees the collaborator is here now');
+
+  // comments: Ben comments on the heading, Alice sees it, replies and resolves it
+  await t.click('.tiptap h1', { clickCount: 3 });
+  await t.click('.toolbar button:has-text("Comment")');
+  await t.fill('textarea[aria-label="New comment"]', 'Is this the final title?');
+  await t.click('.composer button[type=submit]');
+  await t.waitForSelector('.thread:has-text("Is this the final title?")');
+  await t.waitForSelector('.save-saved', { timeout: 5000 });
+  await a.waitForSelector('.thread:has-text("Is this the final title?")', { timeout: 9000 });
+  await a.waitForSelector('.tiptap h1 [data-comment-id]', { timeout: 9000 });
+  assert(true, 'comment and its highlight reach the other user');
+  await a.click('.thread');
+  await a.fill('textarea[aria-label="Reply"]', 'Yes, ship it.');
+  await a.click('.reply-form button[type=submit]');
+  await t.waitForSelector('.reply:has-text("Yes, ship it.")', { timeout: 9000 });
+  assert(true, 'reply reaches the commenter');
+  await a.click('.thread [aria-label="Resolve"]');
+  await a.waitForFunction(() => !document.querySelector('.thread'));
+  assert(await a.locator('.pip').count() === 0, 'resolved thread leaves the open list');
+
+  // version history: restore the first version, which keeps the current text in history
+  await a.click('.status-link'); await a.waitForSelector('.history-list section .version');
+  await a.locator('.history-list section .version').last().click();
+  await a.click('text=Restore this version'); await a.click('.history-confirm button:has-text("Restore")');
+  await a.waitForSelector('.history', { state: 'detached' });
+  assert(await a.locator('.tiptap h1').count() === 0, 'restoring the first version brings back the blank page');
+  await a.click('.status-link'); await a.waitForSelector('.history-list section .version');
+  await a.locator('.history-list section .version').first().click();
+  await a.waitForFunction(() => document.querySelector('.history-preview .tiptap h1')?.textContent.startsWith('Big heading A'));
+  assert(true, 'the replaced text is kept in history');
+  await a.keyboard.press('Escape');
+
   // import md from home
   fs.writeFileSync(`${dir}/Imported notes.md`, '# Imported heading\n\nSome **bold** text.\n\n1. one\n2. two\n');
   await a.goto(`${BASE}/`); await a.waitForSelector('.doc-row:not(.skeleton)');

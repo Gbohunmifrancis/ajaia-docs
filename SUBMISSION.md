@@ -27,13 +27,13 @@ demo accounts by email.
 | `AI_WORKFLOW.md` | AI tools used, where they helped, what I changed or rejected, how I verified |
 | `SUBMISSION.md` | This file |
 | `VIDEO_URL.txt` | Link to the walkthrough video |
-| `docs/screenshots/` | Eight screenshots: sign-in, home, editor, share dialog, viewer mode, edit conflict, shared-with-me filter, mobile |
-| `docs/WALKTHROUGH_SCRIPT.md` | The outline followed in the video |
+| `docs/screenshots/` | Ten screenshots: sign-in, home, editor, share dialog, viewer mode, edit conflict, shared-with-me filter, mobile, comments with presence, version history |
+| `docs/WALKTHROUGH_SCRIPT.md` | The shot list and voice-over used for the video |
 | `worker/` | API source (Hono on Cloudflare Workers) |
 | `migrations/` | D1 schema and demo seed data |
 | `src/` | React + TipTap frontend source |
-| `tests/` | 19 automated API tests against a real local D1 database |
-| `e2e/smoke.cjs` | 14-step, two-user browser test of the full flow |
+| `tests/` | 25 automated API tests against a real local D1 database |
+| `e2e/smoke.cjs` | 20-step, two-user browser test of the full flow |
 | `package.json`, `package-lock.json`, `wrangler.jsonc`, `vite.config.ts`, `tsconfig*.json`, `vitest.config.ts`, `index.html`, `public/` | Build, runtime and tooling configuration |
 
 ## Run locally
@@ -41,7 +41,7 @@ demo accounts by email.
 ```bash
 npm install
 npm run dev     # http://localhost:5173, local database migrated and seeded automatically
-npm test        # 19 API tests
+npm test        # 25 API tests
 ```
 
 Node.js 20+. No accounts, keys or paid services are needed.
@@ -58,10 +58,10 @@ Node.js 20+. No accounts, keys or paid services are needed.
 | Setup instructions | `README.md` |
 | Working deployment | Live URL above |
 | Validation and error handling | Server-side validation of titles, content size, emails, roles and files; specific error messages in the UI; offline retry; edit-conflict handling |
-| At least one meaningful automated test | `tests/` (19) plus `e2e/smoke.cjs` (14 checks) |
+| At least one meaningful automated test | `tests/` (25) plus `e2e/smoke.cjs` (20 checks) |
 | Architecture note | `ARCHITECTURE.md` |
 | AI workflow note | `AI_WORKFLOW.md` |
-| Optional stretch | Role-based sharing (viewer/editor); Markdown and PDF export; live refresh of collaborators' changes |
+| Optional stretch | Comments anchored to text, with replies and resolve; version history with preview and restore; presence ("who's here"); role-based sharing (viewer/editor); Markdown and PDF export; live refresh of collaborators' changes |
 
 ## Status
 
@@ -72,18 +72,21 @@ Node.js 20+. No accounts, keys or paid services are needed.
 - Share by email as viewer or editor, change roles, remove access, and leave a shared document; permissions are enforced by the server.
 - Owned and shared views, search across titles and text, document outline, word count.
 - Collaborators' saves and permission changes appear within about 5 seconds; simultaneous edits are detected and resolved by the user instead of silently overwritten.
+- Comment threads on selected text: reply, resolve, reopen and delete, with permissions by role.
+- Version history: checkpoints on each change of author or after a pause, read-only preview, and restore that keeps the replaced text.
+- Presence: avatars ring, and the header says who else has the document open.
+- Sign-in lockout after 8 failed attempts for one email in 15 minutes.
 - Download as Markdown; print or save as PDF; responsive layout down to phone width.
 
 **Incomplete, by choice:**
 - Real-time co-editing (character-level merging and live cursors).
-- Comments, suggestion mode and version history.
+- Suggestion mode.
 - Inviting people who don't have an account yet; link sharing.
-- Production auth extras: rate limiting, email verification, password reset.
+- Production auth extras: email verification, password reset, IP-based rate limits.
 - Images and tables in documents and imports.
 
 **Next, with another 2–4 hours:**
-1. Version history with restore, built on the existing version column.
-2. Rate limiting for sign-in and sign-up.
-3. Presence indicators ("Ben is viewing") on the existing 5-second check.
-4. Comments anchored to text.
-5. Running the browser test in CI against a preview deployment.
+1. A side-by-side diff between a version and the current text.
+2. Suggestion mode, built on the same text-anchoring as comments.
+3. Email notifications for replies, and invitations for people without accounts.
+4. Running the browser test in CI against a preview deployment.

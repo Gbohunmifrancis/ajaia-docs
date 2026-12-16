@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import {
-  CircleAlert, CloudOff, Download, Eye, Lock, LogOut, MoreVertical, Printer, RefreshCw, Trash2, Users, Check,
+  CircleAlert, CloudOff, Download, Eye, History, Lock, LogOut, MessageSquareText, MoreVertical, Printer, RefreshCw,
+  Trash2, Users, Check,
 } from 'lucide-react';
 import { useSession } from '../App';
 import { api, ApiError, errorMessage, upload } from '../lib/api';
 import { fullDate, relativeTime } from '../lib/format';
 import { navigate } from '../lib/router';
-import type { DocFull } from '../lib/types';
+import type { CommentThread, DocFull, Person, Presence, VersionSummary } from '../lib/types';
 import { extensions } from '../editor/extensions';
 import { Toolbar } from '../editor/Toolbar';
 import { Outline } from '../editor/Outline';
 import { ShareDialog } from '../editor/ShareDialog';
+import { CommentsPanel, type CommentDraft } from '../editor/CommentsPanel';
+import { HistoryOverlay } from '../editor/HistoryOverlay';
 import { download, toMarkdown } from '../editor/markdown';
 import { AccountMenu } from '../components/AccountMenu';
 import { Avatar } from '../components/Avatar';
@@ -23,6 +26,7 @@ import { ACCEPT, precheckFile } from '../lib/files';
 type SaveState = 'saved' | 'pending' | 'saving' | 'offline' | 'conflict' | 'error';
 const SAVE_DELAY_MS = 700;
 const POLL_MS = 5000;
+const wideScreen = () => window.matchMedia('(min-width: 961px)').matches;
 
 export function DocumentPage({ id }: { id: string }) {
   const { user } = useSession();
@@ -37,6 +41,12 @@ export function DocumentPage({ id }: { id: string }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [inserting, setInserting] = useState(false);
   const [, tick] = useState(0);
+  const [viewers, setViewers] = useState<Person[]>([]);
+  const [threads, setThreads] = useState<CommentThread[]>([]);
+  const [activeComment, setActiveComment] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CommentDraft | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(wideScreen);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // Save machinery lives in refs: it must not re-render on every keystroke.
   const version = useRef(0);
@@ -48,7 +58,12 @@ export function DocumentPage({ id }: { id: string }) {
   const timer = useRef<number | undefined>(undefined);
   const fileRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const flushRef = useRef<() => void>(() => {});
+  const flushRef = useRef<() => Promise<void>>(async () => {});
+  const docRef = useRef<DocFull | null>(null);
+  const commentsStamp = useRef<string | null>(null);
+  docRef.current = doc;
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
 
   const canEdit = doc?.access === 'owner' || doc?.access === 'editor';
   const isDirty = () => dirty.current.title || dirty.current.content;
@@ -102,6 +117,13 @@ export function DocumentPage({ id }: { id: string }) {
 
   useEffect(() => { window.scrollTo(0, 0); if (editor) load(); }, [editor, load]);
 
+  const loadComments = useCallback(async () => {
+    try {
+      const r = await api<{ comments: CommentThread[] }>(`/api/docs/${id}/comments`);
+      setThreads(r.comments);
+    } catch { /* the next heartbeat retries */ }
+  }, [id]);
+
   const flush = useCallback(async () => {
     if (!editor || !doc || !canEdit || !isDirty()) return;
     if (inFlight.current) { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => flushRef.current(), 300); return; }
@@ -132,14 +154,19 @@ export function DocumentPage({ id }: { id: string }) {
   }, [editor, doc, canEdit, user, toast, load]);
   flushRef.current = flush;
 
-  // Poll for other people's saves so collaborators see each other's work without reloading.
+  // Heartbeat: tells others "I'm here" and brings back newer saves, access changes, who else is
+  // here and whether comments changed, so collaborators see each other without reloading.
+  const loaded = doc !== null;
   useEffect(() => {
-    if (!doc) return;
-    const poll = async () => {
-      if (document.hidden || inFlight.current) return;
+    if (!loaded) return;
+    const beat = async () => {
+      const d = docRef.current;
+      if (!d || document.hidden || inFlight.current) return;
       try {
-        const v = await api<{ version: number; access: string; updatedBy: { id: string; name: string } | null }>(`/api/docs/${doc.id}/version`);
-        if (v.access !== doc.access) { await load(true); toast(`Your access changed: you ${v.access === 'viewer' ? 'can now only view' : 'can now edit'} this document.`); return; }
+        const v = await api<Presence>(`/api/docs/${d.id}/presence`, { method: 'POST' });
+        setViewers(v.viewers);
+        if (v.commentsStamp !== commentsStamp.current) { commentsStamp.current = v.commentsStamp; loadComments(); }
+        if (v.access !== d.access) { await load(true); toast(`Your access changed: you ${v.access === 'viewer' ? 'can now only view' : 'can now edit'} this document.`); return; }
         if (v.version > version.current && !isDirty()) {
           await load(true);
           if (v.updatedBy && v.updatedBy.id !== user.id) toast(`Updated with ${v.updatedBy.name}’s latest changes`);
@@ -149,15 +176,50 @@ export function DocumentPage({ id }: { id: string }) {
       }
       tick((n) => n + 1); // refresh relative "edited x minutes ago"
     };
-    const t = window.setInterval(poll, POLL_MS);
-    return () => window.clearInterval(t);
-  }, [doc, load, toast, user.id]);
+    beat();
+    const t = window.setInterval(beat, POLL_MS);
+    const onVisible = () => { if (!document.hidden) beat(); };
+    const leave = () => navigator.sendBeacon(`/api/docs/${id}/presence/leave`);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [loaded, id, load, loadComments, toast, user.id]);
+
+  // Clicking a highlight in the page opens its thread.
+  useEffect(() => {
+    if (!editor || !loaded) return;
+    const dom = editor.view.dom;
+    const onClick = (e: MouseEvent) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-comment-id]');
+      const cid = el?.dataset.commentId;
+      if (cid && threadsRef.current.some((t) => t.id === cid && !t.resolvedAt)) { setActiveComment(cid); setCommentsOpen(true); }
+    };
+    dom.addEventListener('click', onClick);
+    return () => dom.removeEventListener('click', onClick);
+  }, [editor, loaded]);
+  const startComment = useCallback(() => {
+    if (!editor || editor.state.selection.empty) return;
+    const { from, to } = editor.state.selection;
+    const quote = editor.state.doc.textBetween(from, to, ' ').trim();
+    if (!quote) return;
+    setDraft({ from, to, quote: quote.length > 300 ? `${quote.slice(0, 297)}…` : quote });
+    setActiveComment(null);
+    setCommentsOpen(true);
+  }, [editor]);
+  const startCommentRef = useRef(startComment);
+  startCommentRef.current = startComment;
 
   // Warn before leaving with unsaved changes; Ctrl/Cmd+S saves immediately.
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => { if (isDirty()) e.preventDefault(); };
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); window.clearTimeout(timer.current); flushRef.current(); }
+      if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyM') { e.preventDefault(); startCommentRef.current(); }
     };
     window.addEventListener('beforeunload', beforeUnload);
     window.addEventListener('keydown', onKey);
@@ -194,6 +256,25 @@ export function DocumentPage({ id }: { id: string }) {
       flushRef.current();
     }
     setConflict(null);
+  }
+
+  /** Restore a version from history. Pending edits are saved first so the restore isn't a conflict. */
+  async function restoreVersion(v: VersionSummary) {
+    window.clearTimeout(timer.current);
+    await flushRef.current();
+    if (isDirty()) { toast('Your latest edits couldn’t be saved, so nothing was restored.', 'error'); return false; }
+    try {
+      const r = await api<{ document: DocFull }>(`/api/docs/${id}/versions/${v.id}/restore`, {
+        method: 'POST', json: { baseVersion: version.current } });
+      applyDoc(r.document);
+      setSave('saved');
+      toast(`Restored the version from ${fullDate(v.createdAt)}`, 'success');
+      return true;
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+      if (e instanceof ApiError && e.status === 409) load();
+      return false;
+    }
   }
 
   async function insertFile(file: File) {
@@ -240,6 +321,12 @@ export function DocumentPage({ id }: { id: string }) {
   }
 
   const people = doc ? [doc.owner, ...doc.shares] : [];
+  const openThreads = threads.filter((t) => !t.resolvedAt).length;
+  // Highlight colours live outside the document: only open threads are marked, the active one strongest.
+  const highlightCss = threads.filter((t) => !t.resolvedAt)
+    .map((t) => `.doc-body [data-comment-id="${t.id}"]{background:var(--marker-soft);border-bottom:2px solid var(--marker)}`)
+    .concat(activeComment ? [`.doc-body [data-comment-id="${activeComment}"]{background:var(--marker)}`] : [])
+    .join('\n');
   const statusText = {
     saved: 'All changes saved', pending: 'Unsaved changes', saving: 'Saving…',
     offline: 'Offline. Retrying…', conflict: 'Not saved: newer version exists', error: 'Couldn’t save',
@@ -265,20 +352,39 @@ export function DocumentPage({ id }: { id: string }) {
                 </span>
               ) : <span className="save"><Eye size={14} /> View only</span>}
               <span className="status-sep" aria-hidden="true" />
-              <span title={fullDate(doc.updatedAt)}>
+              <button type="button" className="status-link" title={`${fullDate(doc.updatedAt)}. Open version history`} onClick={() => setHistoryOpen(true)}>
                 Edited {relativeTime(doc.updatedAt)}{doc.updatedBy && ` by ${doc.updatedBy.id === user.id ? 'you' : doc.updatedBy.name}`}
-              </span>
+              </button>
+              {viewers.length > 0 && <><span className="status-sep" aria-hidden="true" /><span className="here-now">
+                <span className="live-dot" aria-hidden="true" />
+                {viewers.length === 1 ? `${viewers[0].name} is here too` : `${viewers.length} others are here`}
+              </span></>}
               {doc.access !== 'owner' && <><span className="status-sep" aria-hidden="true" /><span>Owned by {doc.owner.name}</span></>}
             </p>
           )}
         </div>
         <div className="doc-actions">
           {people.length > 1 && (
-            <button type="button" className="people-stack" onClick={() => setShareOpen(true)} aria-label={`${people.length} people have access`}>
-              {people.slice(0, 4).map((p) => <Avatar key={p.id} name={p.name} color={p.color} size={30} title={p.name} />)}
+            <button type="button" className="people-stack" onClick={() => setShareOpen(true)}
+              aria-label={`${people.length} people have access${viewers.length ? `, ${viewers.length} here now` : ''}`}>
+              {people.slice(0, 4).map((p) => {
+                const here = p.id === user.id || viewers.some((v) => v.id === p.id);
+                return (
+                  <span key={p.id} className={`stack-person${here ? ' is-here' : ''}`}>
+                    <Avatar name={p.name} color={p.color} size={30}
+                      title={p.id === user.id ? `${p.name} (you)` : here ? `${p.name} is viewing now` : p.name} />
+                  </span>
+                );
+              })}
               {people.length > 4 && <span className="avatar more">+{people.length - 4}</span>}
             </button>
           )}
+          <button type="button" className={`icon-btn comments-toggle${commentsOpen ? ' is-on' : ''}`} disabled={!doc}
+            aria-label={`Comments${openThreads ? ` (${openThreads} open)` : ''}`} aria-pressed={commentsOpen}
+            title="Comments" onClick={() => setCommentsOpen((o) => !o)}>
+            <MessageSquareText size={20} />
+            {openThreads > 0 && <span className="pip">{openThreads}</span>}
+          </button>
           <button type="button" className="btn btn-primary btn-share" onClick={() => setShareOpen(true)} disabled={!doc}>
             {doc && doc.shares.length > 0 ? <Users size={17} /> : <Lock size={16} />} Share
           </button>
@@ -287,6 +393,10 @@ export function DocumentPage({ id }: { id: string }) {
               onClick={() => setMenuOpen((o) => !o)} disabled={!doc}><MoreVertical size={20} /></button>
             {menuOpen && editor && doc && (
               <div className="menu" role="menu">
+                <button type="button" role="menuitem" className="menu-item" onClick={() => { setMenuOpen(false); setHistoryOpen(true); }}>
+                  <History size={16} /> <span>Version history</span>
+                </button>
+                <hr />
                 <button type="button" role="menuitem" className="menu-item" onClick={() => { download(`${safeName}.md`, `# ${doc.title}\n\n${toMarkdown(editor.getJSON())}`, 'text/markdown'); setMenuOpen(false); }}>
                   <Download size={16} /> <span>Download as Markdown</span>
                 </button>
@@ -305,7 +415,7 @@ export function DocumentPage({ id }: { id: string }) {
       </header>
 
       {doc && editor && (canEdit ? (
-        <div className="toolbar-wrap"><Toolbar editor={editor} inserting={inserting} onInsertFile={() => fileRef.current?.click()} /></div>
+        <div className="toolbar-wrap"><Toolbar editor={editor} inserting={inserting} onInsertFile={() => fileRef.current?.click()} onComment={startComment} /></div>
       ) : (
         <div className="toolbar-wrap">
           <div className="view-notice" role="note">
@@ -325,7 +435,8 @@ export function DocumentPage({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="desk">
+      <style>{highlightCss}</style>
+      <div className={`desk${commentsOpen ? ' has-comments' : ''}`}>
         {editor && <Outline editor={editor} />}
         <div className="page-col">
           <article className={`page${doc ? '' : ' is-loading'}`} aria-busy={!doc}>
@@ -337,7 +448,17 @@ export function DocumentPage({ id }: { id: string }) {
             </p>
           )}
         </div>
+        {commentsOpen && doc && editor && (
+          <CommentsPanel editor={editor} docId={doc.id} userId={user.id} canEdit={canEdit} isOwner={doc.access === 'owner'}
+            threads={threads} activeId={activeComment} draft={draft}
+            onActivate={setActiveComment} onDraftDone={() => { setDraft(null); window.clearTimeout(timer.current); flushRef.current(); }} onChanged={loadComments}
+            onClose={() => { setCommentsOpen(false); setDraft(null); }} notify={toast} />
+        )}
       </div>
+      {historyOpen && doc && editor && (
+        <HistoryOverlay doc={doc} currentHtml={editor.getHTML()} canRestore={canEdit}
+          onRestore={restoreVersion} onClose={() => setHistoryOpen(false)} />
+      )}
 
       {shareOpen && doc && <ShareDialog doc={doc} onClose={() => setShareOpen(false)} onChange={(d) => setDoc((cur) => cur && { ...cur, shares: d.shares })} />}
       {confirmDelete && doc && (

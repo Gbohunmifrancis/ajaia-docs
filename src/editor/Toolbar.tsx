@@ -1,7 +1,7 @@
 import { useEditorState, type Editor } from '@tiptap/react';
 import {
   AlignCenter, AlignLeft, AlignRight, Bold, FileInput, Italic, List, ListOrdered,
-  Quote, Redo2, RemoveFormatting, Strikethrough, Underline, Undo2, Minus,
+  MessageSquarePlus, Quote, Redo2, RemoveFormatting, Strikethrough, Underline, Undo2, Minus,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -27,7 +27,9 @@ function Btn({ label, shortcut, active, disabled, onClick, children }: {
   );
 }
 
-export function Toolbar({ editor, onInsertFile, inserting }: { editor: Editor; onInsertFile: () => void; inserting: boolean }) {
+export function Toolbar({ editor, onInsertFile, inserting, onComment }: {
+  editor: Editor; onInsertFile: () => void; inserting: boolean; onComment: () => void;
+}) {
   const s = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -36,7 +38,7 @@ export function Toolbar({ editor, onInsertFile, inserting }: { editor: Editor; o
       bold: e.isActive('bold'), italic: e.isActive('italic'), underline: e.isActive('underline'), strike: e.isActive('strike'),
       left: e.isActive({ textAlign: 'left' }), center: e.isActive({ textAlign: 'center' }), right: e.isActive({ textAlign: 'right' }),
       bullet: e.isActive('bulletList'), ordered: e.isActive('orderedList'), quote: e.isActive('blockquote'),
-      canUndo: e.can().undo(), canRedo: e.can().redo(),
+      canUndo: e.can().undo(), canRedo: e.can().redo(), hasSelection: !e.state.selection.empty,
     }),
   });
   const c = () => editor.chain().focus();
@@ -69,6 +71,10 @@ export function Toolbar({ editor, onInsertFile, inserting }: { editor: Editor; o
       <button type="button" className="tb-btn tb-text" onMouseDown={(e) => e.preventDefault()} onClick={onInsertFile}
         disabled={inserting} title="Insert the contents of a .docx, .md or .txt file at the cursor">
         <FileInput size={18} /> <span>{inserting ? 'Inserting…' : 'Insert file'}</span>
+      </button>
+      <button type="button" className="tb-btn tb-text" onMouseDown={(e) => e.preventDefault()} onClick={onComment}
+        disabled={!s.hasSelection} title={s.hasSelection ? `Comment on the selected text (${isMac ? '⌘⌥M' : 'Ctrl+Alt+M'})` : 'Select text to comment on it'}>
+        <MessageSquarePlus size={18} /> <span>Comment</span>
       </button>
     </div>
   );
