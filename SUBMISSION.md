@@ -2,7 +2,7 @@
 
 **Candidate:** Gbohunmi Francis
 **Live product:** https://ajaia-docs.francisgbohunmi.workers.dev
-**Walkthrough video:** see `VIDEO_URL.txt`
+**Walkthrough video:** https://youtu.be/laL--ZcPYO4 (also in `VIDEO_URL.txt`)
 **Source repository:** https://github.com/Gbohunmifrancis/ajaia-docs (same code as this folder)
 
 ## Test accounts
