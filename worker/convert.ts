@@ -55,7 +55,7 @@ async function docxToHtml(bytes: Uint8Array, filename: string) {
     const dropped = result.messages.some((m) => m.type === 'warning');
     return {
       html: result.value,
-      warnings: dropped ? ['Some Word formatting (e.g. images, tables, fonts) was simplified.'] : [],
+      warnings: dropped ? ['Imported. Some Word formatting (like images, tables or custom fonts) may have been simplified.'] : [],
     };
   } catch {
     throw new HttpError(422, `We couldn't read "${filename}". It may be corrupted or password-protected.`);

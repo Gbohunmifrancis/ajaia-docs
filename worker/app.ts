@@ -169,7 +169,9 @@ export function createApp() {
     const rows = await c.var.repo.listDocs(c.var.user.id, q);
     return c.json({
       documents: rows.map((r) => ({
-        id: r.id, title: r.title, access: r.access, preview: r.preview,
+        id: r.id, title: r.title, access: r.access,
+        // Most documents open with their title as a heading; don't repeat it in the preview.
+        preview: String(r.preview).startsWith(String(r.title)) ? String(r.preview).slice(String(r.title).length).trim() : r.preview,
         owner: { id: r.owner_id, name: r.owner_name, color: r.owner_color },
         updatedAt: r.updated_at, createdAt: r.created_at, updatedByName: r.updated_by_name,
         shareCount: r.share_count, sourceFilename: r.source_filename,
