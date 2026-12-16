@@ -1,149 +1,122 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import request from 'supertest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { createApp } from '../server/app';
-import { JsonStore } from '../server/store';
-import { docToMarkdown } from '../src/markdown';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { setup } from './harness';
 
-let app: ReturnType<typeof createApp>;
-const as = (uid: string) => ({ 'x-user-id': uid });
+let t: Awaited<ReturnType<typeof setup>>;
+let alice: string, ben: string, chloe: string;
 
-beforeEach(() => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ajaia-')), 'db.json');
-  app = createApp(new JsonStore(file));
+beforeAll(async () => {
+  t = await setup();
+  [alice, ben, chloe] = await Promise.all([
+    t.login('alice@ajaia.test'), t.login('ben@ajaia.test'), t.login('chloe@ajaia.test'),
+  ]);
 });
+afterAll(() => t.dispose());
 
-describe('access control', () => {
-  it('seeds users and a shared welcome doc with correct roles', async () => {
-    const users = await request(app).get('/api/users').expect(200);
-    expect(users.body.users).toHaveLength(3);
-
-    const adaeze = await request(app).get('/api/docs').set(as('adaeze')).expect(200);
-    expect(adaeze.body.owned.map((d: { id: string }) => d.id)).toContain('welcome');
-    expect(adaeze.body.shared.map((d: { id: string }) => d.id)).toContain('tunde-brief');
-
-    const halima = await request(app).get('/api/docs').set(as('halima')).expect(200);
-    const welcome = halima.body.shared.find((d: { id: string }) => d.id === 'welcome');
-    expect(welcome.access).toBe('viewer');
+describe('authentication', () => {
+  it('rejects a wrong password without revealing whether the account exists', async () => {
+    const wrong = await t.call('POST', '/api/auth/login', { json: { email: 'alice@ajaia.test', password: 'nope' } });
+    const unknown = await t.call('POST', '/api/auth/login', { json: { email: 'ghost@ajaia.test', password: 'nope' } });
+    expect(wrong.status).toBe(401);
+    expect(unknown.data.error).toBe(wrong.data.error);
   });
 
-  it('viewer cannot edit, share or delete (403)', async () => {
-    await request(app).patch('/api/docs/welcome').set(as('halima'))
-      .send({ title: 'Hacked' }).expect(403);
-    await request(app).post('/api/docs/welcome/share').set(as('halima'))
-      .send({ userId: 'tunde', role: 'editor' }).expect(403);
-    await request(app).delete('/api/docs/welcome').set(as('halima')).expect(403);
+  it('requires a session for document routes', async () => {
+    expect((await t.call('GET', '/api/docs')).status).toBe(401);
   });
 
-  it('a user with no access gets 403 and cannot see the doc in lists', async () => {
-    // product-notes belongs to Adaeze and is shared with nobody
-    await request(app).get('/api/docs/product-notes').set(as('tunde')).expect(403);
-    const list = await request(app).get('/api/docs').set(as('tunde')).expect(200);
-    const all = [...list.body.owned, ...list.body.shared];
-    expect(all.map((d: { id: string }) => d.id)).not.toContain('product-notes');
-  });
-
-  it('editor can edit but cannot share or delete', async () => {
-    const res = await request(app).patch('/api/docs/welcome').set(as('tunde'))
-      .send({ title: 'Welcome (edited by Tunde)' }).expect(200);
-    expect(res.body.doc.title).toContain('Tunde');
-    await request(app).post('/api/docs/welcome/share').set(as('tunde'))
-      .send({ userId: 'halima', role: 'editor' }).expect(403);
-    await request(app).delete('/api/docs/welcome').set(as('tunde')).expect(403);
-  });
-
-  it('rejects requests without a known user', async () => {
-    await request(app).get('/api/docs').expect(401);
-    await request(app).get('/api/docs').set(as('nobody')).expect(401);
+  it('signs up a new account and logs it in', async () => {
+    const r = await t.call('POST', '/api/auth/signup', {
+      json: { name: 'New Person', email: 'new@ajaia.test', password: 'longenough' } });
+    expect(r.status).toBe(201);
+    const me = await t.call('GET', '/api/auth/me', { cookie: r.setCookie!.split(';')[0] });
+    expect(me.data.user.email).toBe('new@ajaia.test');
   });
 });
 
-describe('crud, sharing, import, versions', () => {
-  it('creates, renames, shares, revokes and deletes a document', async () => {
-    const created = await request(app).post('/api/docs').set(as('adaeze'))
-      .send({ title: 'Roadmap' }).expect(201);
-    const id = created.body.doc.id;
+describe('documents', () => {
+  it('creates, renames, edits and reopens a document with formatting intact', async () => {
+    const created = await t.call('POST', '/api/docs', { cookie: ben, json: {} });
+    expect(created.status).toBe(201);
+    const { id, version } = created.data.document;
+    expect(created.data.document.title).toBe('Untitled document');
 
-    await request(app).patch(`/api/docs/${id}`).set(as('adaeze'))
-      .send({ title: 'Roadmap v2', text: 'hello world' }).expect(200);
+    const html = '<h2>Plan</h2><p><strong>Bold</strong> <em>it</em> <u>under</u></p><ul><li><p>one</p></li></ul>';
+    const saved = await t.call('PATCH', `/api/docs/${id}`, {
+      cookie: ben, json: { title: '  Launch   plan ', content: html, baseVersion: version } });
+    expect(saved.status).toBe(200);
 
-    await request(app).post(`/api/docs/${id}/share`).set(as('adaeze'))
-      .send({ userId: 'halima', role: 'editor' }).expect(200);
-    const halimaList = await request(app).get('/api/docs').set(as('halima')).expect(200);
-    expect(halimaList.body.shared.find((d: { id: string }) => d.id === id).access).toBe('editor');
-
-    // role change in place, then revoke
-    await request(app).post(`/api/docs/${id}/share`).set(as('adaeze'))
-      .send({ userId: 'halima', role: 'viewer' }).expect(200);
-    await request(app).delete(`/api/docs/${id}/share/halima`).set(as('adaeze')).expect(200);
-    await request(app).get(`/api/docs/${id}`).set(as('halima')).expect(403);
-
-    await request(app).delete(`/api/docs/${id}`).set(as('adaeze')).expect(200);
-    await request(app).get(`/api/docs/${id}`).set(as('adaeze')).expect(404);
+    const reopened = await t.call('GET', `/api/docs/${id}`, { cookie: ben });
+    expect(reopened.data.document.title).toBe('Launch plan');
+    expect(reopened.data.document.content).toBe(html);
+    expect(reopened.data.document.wordCount).toBe(5);
   });
 
-  it('validates titles and share payloads', async () => {
-    await request(app).post('/api/docs').set(as('adaeze')).send({ title: '   ' }).expect(400);
-    await request(app).post('/api/docs').set(as('adaeze')).send({ title: 'x'.repeat(121) }).expect(400);
-    await request(app).post('/api/docs/welcome/share').set(as('adaeze'))
-      .send({ userId: 'ghost', role: 'viewer' }).expect(400);
-    await request(app).post('/api/docs/welcome/share').set(as('adaeze'))
-      .send({ userId: 'tunde', role: 'admin' }).expect(400);
-    await request(app).post('/api/docs/welcome/share').set(as('adaeze'))
-      .send({ userId: 'adaeze', role: 'viewer' }).expect(400);
+  it('validates titles and strips script content', async () => {
+    const bad = await t.call('POST', '/api/docs', { cookie: ben, json: { title: '   ' } });
+    expect(bad.status).toBe(400);
+    const long = await t.call('POST', '/api/docs', { cookie: ben, json: { title: 'x'.repeat(121) } });
+    expect(long.status).toBe(400);
+    const xss = await t.call('POST', '/api/docs', {
+      cookie: ben, json: { content: '<p onclick="steal()">hi</p><script>alert(1)</script>' } });
+    expect(xss.data.document.content).toBe('<p>hi</p>');
   });
 
-  it('imports txt/md into a structured doc and rejects bad uploads', async () => {
-    const res = await request(app).post('/api/docs/import').set(as('adaeze'))
-      .send({ filename: 'meeting-notes.md', size: 120, text: '# Meeting\n\n- first\n- second\n\nClosing line.' })
-      .expect(201);
-    expect(res.body.doc.title).toBe('meeting notes');
-    const types = res.body.doc.content.content.map((n: { type: string }) => n.type);
-    expect(types).toContain('heading');
-    expect(types).toContain('bulletList');
-
-    await request(app).post('/api/docs/import').set(as('adaeze'))
-      .send({ filename: 'evil.exe', size: 10, text: 'x' }).expect(400);
-    await request(app).post('/api/docs/import').set(as('adaeze'))
-      .send({ filename: 'big.txt', size: 3 * 1024 * 1024, text: 'x' }).expect(400);
-    await request(app).post('/api/docs/import').set(as('adaeze'))
-      .send({ filename: 'empty.txt', size: 0, text: '   ' }).expect(400);
-  });
-
-  it('keeps a restorable version snapshot on edit', async () => {
-    const created = await request(app).post('/api/docs').set(as('adaeze'))
-      .send({ title: 'Draft', text: 'version one' }).expect(201);
-    const id = created.body.doc.id;
-    const edited = await request(app).patch(`/api/docs/${id}`).set(as('adaeze'))
-      .send({ text: 'version two' }).expect(200);
-    expect(edited.body.doc.versions.length).toBeGreaterThanOrEqual(1);
-    const versionId = edited.body.doc.versions[0].id;
-    const restored = await request(app).post(`/api/docs/${id}/restore/${versionId}`)
-      .set(as('adaeze')).expect(200);
-    expect(restored.body.doc.text).toBe('version one');
+  it('rejects a stale save instead of silently overwriting a collaborator', async () => {
+    const doc = (await t.call('GET', '/api/docs/d_welcome', { cookie: alice })).data.document;
+    const first = await t.call('PATCH', '/api/docs/d_welcome', {
+      cookie: ben, json: { content: '<p>Ben was here</p>', baseVersion: doc.version } });
+    expect(first.status).toBe(200);
+    const stale = await t.call('PATCH', '/api/docs/d_welcome', {
+      cookie: alice, json: { content: '<p>Alice overwrite</p>', baseVersion: doc.version } });
+    expect(stale.status).toBe(409);
+    expect(stale.data.error).toMatch(/Ben Carter saved a newer version/);
+    expect(stale.data.currentVersion).toBe(doc.version + 1);
   });
 });
 
-describe('markdown export', () => {
-  it('converts headings, marks and lists', () => {
-    const md = docToMarkdown('Title', {
-      type: 'doc',
-      content: [
-        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Section' }] },
-        { type: 'paragraph', content: [
-          { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
-          { type: 'text', text: ' plain' },
-        ] },
-        { type: 'bulletList', content: [
-          { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }] },
-        ] },
-      ],
-    });
-    expect(md).toContain('# Title');
-    expect(md).toContain('## Section');
-    expect(md).toContain('**bold** plain');
-    expect(md).toContain('- one');
+describe('sharing and access control', () => {
+  it('separates owned and shared documents in the list', async () => {
+    const { documents } = (await t.call('GET', '/api/docs', { cookie: alice })).data;
+    const byId = Object.fromEntries(documents.map((d: any) => [d.id, d.access]));
+    expect(byId).toMatchObject({ d_welcome: 'owner', d_priorities: 'owner', d_brief: 'editor', d_retro: 'viewer' });
+  });
+
+  it('enforces viewer / editor / owner permissions on the server', async () => {
+    const v = (await t.call('GET', '/api/docs/d_welcome', { cookie: chloe })).data.document.version;
+    // Viewer can read but not write.
+    expect((await t.call('PATCH', '/api/docs/d_welcome', { cookie: chloe, json: { title: 'Hijack', baseVersion: v } })).status).toBe(403);
+    // Editor can write but cannot share or delete.
+    expect((await t.call('PUT', '/api/docs/d_welcome/shares', { cookie: ben, json: { email: 'new@ajaia.test', role: 'editor' } })).status).toBe(403);
+    expect((await t.call('DELETE', '/api/docs/d_welcome', { cookie: ben })).status).toBe(403);
+    // A stranger can't even confirm the document exists.
+    expect((await t.call('GET', '/api/docs/d_priorities', { cookie: ben })).status).toBe(404);
+  });
+
+  it('lets the owner grant, change and revoke access', async () => {
+    const doc = (await t.call('POST', '/api/docs', { cookie: alice, json: { title: 'Budget' } })).data.document;
+    expect((await t.call('GET', `/api/docs/${doc.id}`, { cookie: chloe })).status).toBe(404);
+
+    const shared = await t.call('PUT', `/api/docs/${doc.id}/shares`, {
+      cookie: alice, json: { email: 'CHLOE@ajaia.test', role: 'viewer' } });
+    expect(shared.status).toBe(200);
+    expect(shared.data.document.shares).toEqual([expect.objectContaining({ email: 'chloe@ajaia.test', role: 'viewer' })]);
+    expect((await t.call('GET', `/api/docs/${doc.id}`, { cookie: chloe })).data.document.access).toBe('viewer');
+
+    await t.call('PUT', `/api/docs/${doc.id}/shares`, { cookie: alice, json: { email: 'chloe@ajaia.test', role: 'editor' } });
+    const asEditor = await t.call('PATCH', `/api/docs/${doc.id}`, {
+      cookie: chloe, json: { content: '<p>Chloe edit</p>', baseVersion: doc.version } });
+    expect(asEditor.status).toBe(200);
+
+    await t.call('DELETE', `/api/docs/${doc.id}/shares/u_chloe`, { cookie: alice });
+    expect((await t.call('GET', `/api/docs/${doc.id}`, { cookie: chloe })).status).toBe(404);
+  });
+
+  it('gives clear errors for unknown accounts and self-shares', async () => {
+    const unknown = await t.call('PUT', '/api/docs/d_priorities/shares', {
+      cookie: alice, json: { email: 'nobody@ajaia.test', role: 'viewer' } });
+    expect(unknown.status).toBe(404);
+    const self = await t.call('PUT', '/api/docs/d_priorities/shares', {
+      cookie: alice, json: { email: 'alice@ajaia.test', role: 'editor' } });
+    expect(self.status).toBe(400);
   });
 });
