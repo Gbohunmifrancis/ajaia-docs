@@ -6,3 +6,7 @@ data/db.json
 !.env.example
 *.log
 .DS_Store
+.wrangler/
+.dev.vars
+node_modules/.tmp/
+test-results/
